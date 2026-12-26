@@ -46,11 +46,21 @@ let opensslAvailable: Bool = {
     return (try? runCapture([path, "version"]))?.hasPrefix("OpenSSL 3") ?? false
 }()
 
+// Darwin declares posix_spawn_file_actions_t as an optional opaque pointer
+// that init fills in; Glibc declares it as a struct.
+#if canImport(Darwin)
+typealias FileActions = posix_spawn_file_actions_t?
+func makeFileActions() -> FileActions { nil }
+#else
+typealias FileActions = posix_spawn_file_actions_t
+func makeFileActions() -> FileActions { posix_spawn_file_actions_t() }
+#endif
+
 /// Runs a command and returns its standard output.
 func runCapture(_ argv: [String]) throws -> String {
     var fds: [Int32] = [0, 0]
     guard pipe(&fds) == 0 else { throw POSIXFailure(what: "pipe") }
-    var actions = posix_spawn_file_actions_t()
+    var actions = makeFileActions()
     posix_spawn_file_actions_init(&actions)
     posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
     posix_spawn_file_actions_addclose(&actions, fds[0])
@@ -76,7 +86,7 @@ struct POSIXFailure: Error, CustomStringConvertible {
     var description: String { "\(what) failed: errno \(code)" }
 }
 
-func spawn(_ argv: [String], actions: inout posix_spawn_file_actions_t) throws -> pid_t {
+func spawn(_ argv: [String], actions: inout FileActions) throws -> pid_t {
     var pid: pid_t = 0
     var cargs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
     defer { for p in cargs { free(p) } }
@@ -97,7 +107,7 @@ final class OpenSSLServer {
         var lastError: Error = POSIXFailure(what: "start")
         for _ in 0..<20 {
             guard let port = freePort() else { continue }
-            var actions = posix_spawn_file_actions_t()
+            var actions = makeFileActions()
             posix_spawn_file_actions_init(&actions)
             posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
             posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
